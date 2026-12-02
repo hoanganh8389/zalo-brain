@@ -331,6 +331,29 @@ if ( class_exists( 'BizCity_CG_Debug_Logger' ) ) { BizCity_CG_Debug_Logger::init
 // PHASE 0.33 M1 — Webhook Router + daily-partition log + Guru bindings.
 require_once $gateway_dir . 'class-webhook-log.php';
 require_once $gateway_dir . 'class-channel-binding.php';
+// [2026-12-03 Johnny Chu - Chu Hoàng Anh] STANDALONE-ADMIN — bảng `bizcity_channel_bindings` chưa có ai cài: maybe_install() không có
+// lời gọi nào ⇒ site cài mới thiếu bảng (Guru Studio, gắn số Zalo, Bot Studio báo "Table … doesn't exist"). Site cũ có bảng từ bản xưa.
+// Cài theo phiên bản (một get_option khi đã đúng phiên bản) ở admin / REST / cron / CLI — không chạy trên trang công khai.
+if ( class_exists( 'BizCity_Channel_Binding' ) ) {
+	if ( class_exists( 'BizCity_Schema_Registry' ) ) {
+		BizCity_Schema_Registry::register(
+			'bizcity_channel_bindings',
+			'core.channel-gateway',
+			BizCity_Channel_Binding::SCHEMA_VERSION,
+			BizCity_Channel_Binding::OPTION_VERSION,
+			array( 'BizCity_Channel_Binding', 'maybe_install' )
+		);
+	}
+	$_bizcity_binding_install = static function () {
+		BizCity_Channel_Binding::maybe_install();
+	};
+	// `init` ưu tiên 1: trước BizCity_Guru_Studio::maybe_migrate (init 10) vốn đọc bảng này. REST chỉ biết được ở rest_api_init.
+	add_action( 'rest_api_init', $_bizcity_binding_install, 1 );
+	if ( is_admin() || ( defined( 'WP_CLI' ) && WP_CLI ) || ( function_exists( 'wp_doing_cron' ) && wp_doing_cron() ) ) {
+		add_action( 'init', $_bizcity_binding_install, 1 );
+	}
+	unset( $_bizcity_binding_install );
+}
 require_once $gateway_dir . 'class-webhook-router.php';
 require_once $gateway_dir . 'class-universal-channel-listener.php';
 require_once $gateway_dir . 'class-webhook-inspector.php';
@@ -892,6 +915,7 @@ add_action( 'rest_api_init', function () {
  */
 function bizcity_channel_gateway_install(): void {
 	BizCity_User_Resolver::maybe_install();
+	BizCity_Channel_Binding::maybe_install(); // [2026-12-03 Johnny Chu - Chu Hoàng Anh] STANDALONE-ADMIN — bảng Guru × kênh
 	// [2026-10-25 Johnny Chu - Chu Hoàng Anh] PHASE-0.126 R126-TB — global_inbox_admin left (quarantined); maybe_install_inbox() is a no-op.
 }
 

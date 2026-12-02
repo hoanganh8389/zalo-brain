@@ -161,6 +161,15 @@ final class BizCity_Remote_Zalo_Host_Policy {
 		return 'http' === $scheme && '127.0.0.1' === $host && null !== $port && $port >= 1 && $port <= 65535 && '/client/v1' === $path && self::dev_loopback_enabled();
 	}
 
+	/**
+	 * [2026-12-02 Johnny Chu - Chu Hoàng Anh] REMOTE-API-COMPAT — host này có phải đích dev loopback ĐANG BẬT không (WP_ENVIRONMENT_TYPE
+	 * = local + BIZCITY_ZALO_REMOTE_DEV_ALLOW_LOOPBACK = true). Lớp HTTP dùng để nới `reject_unsafe_urls` của WP cho đúng một request;
+	 * production (môi trường khác `local`) luôn false.
+	 */
+	public static function is_dev_loopback_target( string $host ): bool {
+		return self::is_dev_loopback_host( strtolower( rtrim( trim( $host ), '.' ) ) );
+	}
+
 	private static function is_dev_loopback_host( string $host ): bool {
 		return '127.0.0.1' === $host && self::dev_loopback_enabled();
 	}

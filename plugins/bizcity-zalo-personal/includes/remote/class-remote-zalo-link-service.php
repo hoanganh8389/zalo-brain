@@ -50,7 +50,10 @@ final class BizCity_Remote_Zalo_Link_Service {
 			'bridge_account_id' => $bridge_id,
 			'zalo_uid'          => '',
 			'crm_inbox_id'      => $inbox_id,
-			'status'            => 'connected' === $session ? 'connected' : 'disconnected',
+			// [2026-12-02 Johnny Chu - Chu Hoàng Anh] REMOTE-API-COMPAT — số chưa chạy (chưa quét QR) ⇒ `logged_out`, KHÔNG `disconnected`:
+			// `disconnected` là dấu "đã gỡ khỏi site" của unlink_account(); dùng chung làm số vừa gắn hiện "chưa gắn" trong tab Remote,
+			// bị Agent_Sync bỏ qua và chủ số không mở được QR của chính số mình (can_manage_or_own).
+			'status'            => 'connected' === $session ? 'connected' : 'logged_out',
 		), $deps );
 		if ( $local_id <= 0 ) {
 			return array( 'ok' => false, 'code' => 'mapping_insert_failed' );

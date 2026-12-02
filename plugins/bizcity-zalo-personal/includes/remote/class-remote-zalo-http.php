@@ -68,11 +68,27 @@ final class BizCity_Remote_Zalo_Http {
 		if ( function_exists( 'add_action' ) ) {
 			add_action( 'http_api_curl', $hook, 10, 3 );
 		}
+		// [2026-12-02 Johnny Chu - Chu Hoàng Anh] REMOTE-API-COMPAT — đích dev loopback đã được chính sách host cho qua (chỉ khi
+		// WP_ENVIRONMENT_TYPE = local + BIZCITY_ZALO_REMOTE_DEV_ALLOW_LOOPBACK), nhưng `reject_unsafe_urls` của WP vẫn chặn 127.0.0.1 và
+		// cổng ngoài 80/443/8080 ⇒ chế độ dev loopback chưa bao giờ gọi được. Nới ĐÚNG host 127.0.0.1 + ĐÚNG cổng đó, chỉ trong request
+		// này (gỡ ở finally); mọi đích khác và môi trường production giữ nguyên chặn.
+		$loopback = class_exists( 'BizCity_Remote_Zalo_Host_Policy' ) && BizCity_Remote_Zalo_Host_Policy::is_dev_loopback_target( (string) $parts['host'] );
+		$loopback_port = isset( $parts['port'] ) ? (int) $parts['port'] : 0;
+		$external = static function ( $is_external, $host ) { return '127.0.0.1' === (string) $host ? true : $is_external; };
+		$ports = static function ( $allowed ) use ( $loopback_port ) { $allowed = is_array( $allowed ) ? $allowed : array(); $allowed[] = $loopback_port; return $allowed; };
+		if ( $loopback && $loopback_port > 0 && function_exists( 'add_filter' ) ) {
+			add_filter( 'http_request_host_is_external', $external, 10, 2 );
+			add_filter( 'http_allowed_safe_ports', $ports, 10, 1 );
+		}
 		try {
 			$response = call_user_func( $transport, $policy['normalized'], $args );
 		} catch ( Throwable $e ) {
 			$response = null;
 		} finally {
+			if ( $loopback && function_exists( 'remove_filter' ) ) {
+				remove_filter( 'http_request_host_is_external', $external, 10 );
+				remove_filter( 'http_allowed_safe_ports', $ports, 10 );
+			}
 			if ( function_exists( 'remove_action' ) ) {
 				remove_action( 'http_api_curl', $hook, 10 );
 			}

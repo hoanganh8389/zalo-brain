@@ -25,6 +25,13 @@ final class BizCity_Remote_Zalo_Cursor_Store {
 		$value['after'] = is_int( $cursor ) || is_string( $cursor ) ? (string) $cursor : $value['after'];
 		return false !== update_option( self::CURSOR_OPTION, $value, false );
 	}
+	/** [2026-12-02 Johnny Chu - Chu Hoàng Anh] REMOTE-API-COMPAT — chỉ dời con trỏ (`nextAfter` của trang đã xử lý trọn), không đụng vòng chống trùng. */
+	public static function advance( $cursor ): bool {
+		if ( ! ( is_int( $cursor ) || ( is_string( $cursor ) && '' !== $cursor && ctype_digit( $cursor ) ) ) ) { return false; }
+		$value = self::get();
+		$value['after'] = (string) $cursor;
+		return false !== update_option( self::CURSOR_OPTION, $value, false );
+	}
 	public static function set_state( string $state, string $code = '' ): bool {
 		$value = self::get();
 		$previous = $value['state'];

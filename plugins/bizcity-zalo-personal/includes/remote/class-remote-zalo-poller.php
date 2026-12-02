@@ -45,6 +45,11 @@ final class BizCity_Remote_Zalo_Poller {
 					BizCity_Remote_Zalo_Cursor_Store::mark_handled( $event_id, $event['cursor'] ?? $after );
 				}
 				$next = array_key_exists( 'nextAfter', $data ) ? $data['nextAfter'] : null;
+				// [2026-12-02 Johnny Chu - Chu Hoàng Anh] REMOTE-API-COMPAT — trang đã xử lý trọn ⇒ lưu `nextAfter` (số) làm con trỏ.
+				// Trước đây con trỏ chỉ tiến qua mark_handled() của từng sự kiện: sau "Lưu và kiểm tra" con trỏ là `latest`, trang
+				// đầu rỗng (nextAfter = số mới nhất) KHÔNG được lưu ⇒ lần poll sau lại hỏi `latest` ⇒ mọi sự kiện tới giữa hai
+				// lần poll bị bỏ qua mãi (máy chủ trả "từ bây giờ" mỗi lần). Trang toàn sự kiện trùng cũng kẹt con trỏ y như vậy.
+				if ( self::is_cursor( $next ) && (string) $next !== $after ) { BizCity_Remote_Zalo_Cursor_Store::advance( $next ); }
 				if ( null === $next || $next === $after || ! $events ) { break; }
 				$after = (string) $next;
 			}
@@ -104,5 +109,7 @@ final class BizCity_Remote_Zalo_Poller {
 	public static function reset_seams(): void { self::$client = self::$clock = self::$normalizer = self::$profile = self::$configured = null; self::$enabled = null; }
 	private static function is_enabled(): bool { return null !== self::$enabled ? (bool) self::$enabled : ( defined( 'BIZCITY_ZALO_REMOTE_HUB_ENABLED' ) && BIZCITY_ZALO_REMOTE_HUB_ENABLED ); }
 	private static function now(): int { return is_callable( self::$clock ) ? (int) call_user_func( self::$clock ) : time(); }
+	/** Con trỏ hợp lệ của hợp đồng: số nguyên ≥ 0 (JSON số hoặc chuỗi chữ số) - không bao giờ `latest`. */
+	private static function is_cursor( $value ): bool { return ( is_int( $value ) && $value >= 0 ) || ( is_string( $value ) && '' !== $value && ctype_digit( $value ) ); }
 	private static function error_state( string $code ): string { if ( 'remote_auth_failed' === $code ) { return 'auth_failed'; } if ( 'remote_cursor_expired' === $code ) { return 'expired_gap'; } if ( 'remote_scope_missing' === $code ) { return 'paused'; } return 'remote_error'; }
 }

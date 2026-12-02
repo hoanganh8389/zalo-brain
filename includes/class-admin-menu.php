@@ -94,6 +94,34 @@ class BizCity_Admin_Menu {
 		// [2026-10-12 10:00 AM Johnny Chu - Chu Hoàng Anh] Owner: "Link chỗ zalo brain => admin.php?page=bizchat-gateway-spa và bỏ toàn bộ menu" — runs last.
 		add_action( 'admin_menu', [ __CLASS__, 'collapse_zalo_brain_to_gateway_link' ], 1000001 );
 		add_action( 'admin_menu', [ __CLASS__, 'relink_setting_item' ], 1000002 );
+		add_action( 'admin_page_access_denied', [ __CLASS__, 'twinchat_page_without_notebook' ] );
+	}
+
+	/**
+	 * [2026-12-03 Johnny Chu - Chu Hoàng Anh] STANDALONE-ADMIN — trang `admin.php?page=bizcity-twinchat` (vỏ wp-admin của TwinChat) do add-on
+	 * bizcity-twin-notebook đăng ký. Thiếu add-on ⇒ trang không tồn tại, nhưng menu, thông báo và REST vẫn dựng link `…&plugin=settings|crm|…`
+	 * ⇒ WordPress báo "Sorry, you are not allowed to access this page." Ở đúng chỗ WP sắp từ chối, chuyển sang Twin Shell `/twin/` (modules/twinshell,
+	 * luôn có) với cùng tham số (`plugin`, `r`, …), nên mọi link đã dựng tay đều mở được. Có add-on thì không đụng tới.
+	 */
+	public static function twinchat_page_without_notebook(): void {
+		$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( (string) $_GET['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+		if ( self::SLUG_CHAT !== $page || ! is_user_logged_in() ) {
+			return;
+		}
+		if ( ! class_exists( 'BizCity_Addon_Locator' ) || '' !== BizCity_Addon_Locator::file( 'notebook/twinchat/bootstrap.php' ) ) {
+			return;
+		}
+		$args = [];
+		foreach ( wp_unslash( $_GET ) as $key => $value ) { // phpcs:ignore WordPress.Security.NonceVerification
+			$key = sanitize_key( (string) $key );
+			if ( '' === $key || ! is_scalar( $value ) || in_array( $key, [ 'page', 'bizcity_admin_wrapper', 'bizcity_embed' ], true ) ) {
+				continue;
+			}
+			$args[ $key ] = rawurlencode( (string) $value ); // add_query_arg() không mã hoá giá trị
+		}
+		$base = class_exists( 'BizCity_Twin_Shell_Page' ) ? BizCity_Twin_Shell_Page::shell_url() : home_url( '/twin/' );
+		wp_safe_redirect( add_query_arg( $args, $base ), 302 );
+		exit;
 	}
 
 	/**

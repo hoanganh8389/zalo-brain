@@ -154,6 +154,22 @@ class BizCity_Zalo_Duplicate_Guard {
 		return $out;
 	}
 
+	/**
+	 * [2026-12-02 Johnny Chu - Chu Hoàng Anh] R-ZP-DUP v3 — re-login of a phone whose old account lives on the retired `zca`
+	 * provider. New numbers are only created on `new_number_providers()` (D82-40), and the zca sidecar no longer serves QR,
+	 * so a QR for that old id always fails ("Máy chủ Zalo phản hồi chậm…", upstream `managed_bridge_upstream_error`).
+	 * The rule is that the person can still scan: the caller re-provisions on the current provider and adopts the same
+	 * CRM inbox. Only an explicit `zca` from the Hub list counts (empty = unknown, never guessed); `remote_zalo_hub` is
+	 * never moved by this rule.
+	 *
+	 * @param array    $hub_account One item of BizCity_Zalo_Bridge_Client::list_accounts()['accounts'].
+	 * @param string[] $new_number_providers Providers a new number may be created on.
+	 */
+	public static function on_retired_provider( array $hub_account, array $new_number_providers ): bool {
+		$provider = strtolower( trim( (string) ( $hub_account['provider'] ?? '' ) ) );
+		return 'zca' === $provider && ! in_array( 'zca', $new_number_providers, true ) && ! empty( $new_number_providers );
+	}
+
 	/** Human label for an account row in messages: "Sale 0931… (#12)". */
 	public static function describe( array $row ): string {
 		$label = trim( (string) ( $row['label'] ?? $row['account_name'] ?? '' ) );

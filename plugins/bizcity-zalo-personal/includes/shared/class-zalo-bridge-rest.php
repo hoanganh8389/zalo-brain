@@ -960,6 +960,12 @@ class BizCity_Zalo_Bridge_REST {
 		}
 		foreach ( $list['accounts'] as $acc ) {
 			if ( is_array( $acc ) && (string) ( $acc['id'] ?? '' ) === $bridge_id ) {
+				// [2026-12-02 Johnny Chu - Chu Hoàng Anh] R-ZP-DUP v3 — old account on the retired zca provider: its QR can never be served,
+				// so re-provision on the current provider (same CRM inbox) and let the person scan instead of failing at "relay".
+				if ( class_exists( 'BizCity_Zalo_Account_Flags' )
+					&& BizCity_Zalo_Duplicate_Guard::on_retired_provider( $acc, BizCity_Zalo_Account_Flags::new_number_providers() ) ) {
+					return self::rehome_lost_row( $row, $bridge_id, $actor_user_id, 'retired_provider' );
+				}
 				// Listed, but a retired zca-bridge can still list rows it no longer serves: confirm with a status probe.
 				return self::server_lost_account( $bridge_id ) ? self::rehome_lost_row( $row, $bridge_id, $actor_user_id ) : $row;
 			}
@@ -981,12 +987,12 @@ class BizCity_Zalo_Bridge_REST {
 		return 'account_not_owned' === $bucket;
 	}
 
-	private static function rehome_lost_row( array $row, string $bridge_id, int $actor_user_id ) {
+	private static function rehome_lost_row( array $row, string $bridge_id, int $actor_user_id, string $reason = 'not_on_server' ) {
 		$full = BizCity_Zalo_Mapping_Repo::find_account_by_bridge_id( 'personal', $bridge_id );
 		if ( ! is_array( $full ) ) {
 			return $row;
 		}
-		self::trace_create_step( 'claim_row_not_on_server', array( 'bridge_id_hash' => substr( hash( 'sha256', $bridge_id ), 0, 12 ), 'has_inbox' => (int) ( $full['crm_inbox_id'] ?? 0 ) > 0 ) );
+		self::trace_create_step( 'retired_provider' === $reason ? 'claim_row_retired_provider' : 'claim_row_not_on_server', array( 'bridge_id_hash' => substr( hash( 'sha256', $bridge_id ), 0, 12 ), 'has_inbox' => (int) ( $full['crm_inbox_id'] ?? 0 ) > 0 ) );
 		if ( (int) ( $full['crm_inbox_id'] ?? 0 ) <= 0 ) {
 			BizCity_Zalo_Mapping_Repo::update_account_status( (int) $full['id'], 'orphaned' );
 			return null;
@@ -1001,6 +1007,7 @@ class BizCity_Zalo_Bridge_REST {
 			'status'            => 'pending_qr',
 			'zalo_uid'          => '',
 			'rehomed_from'      => $bridge_id,
+			'rehome_reason'     => $reason,
 		) );
 	}
 
@@ -1025,7 +1032,11 @@ class BizCity_Zalo_Bridge_REST {
 		$payload = BizCity_Zalo_Duplicate_Guard::claim_payload( $row, $to_user_id, self::user_display_name( $from_id ), $to_name );
 		if ( ! empty( $row['rehomed_from'] ) ) {
 			$payload['claim']['rehomed'] = true;
-			$payload['claim']['message'] = sprintf(
+			$payload['claim']['message'] = 'retired_provider' === ( $row['rehome_reason'] ?? '' ) ? sprintf(
+				'SĐT này đã có trên website này (#%s) nhưng nằm trên máy chủ Zalo đời cũ, không còn cấp mã QR. Đã chuyển số sang máy chủ mới (#%s), vẫn dùng hộp thư CRM cũ — quét mã bên dưới để đăng nhập.',
+				sanitize_text_field( (string) $row['rehomed_from'] ),
+				sanitize_text_field( $bridge_id )
+			) : sprintf(
 				'SĐT này đã có trên website này (#%s) nhưng máy chủ Zalo không còn giữ tài khoản đó cho API key hiện tại (đã bị xoá ở máy chủ hoặc đổi khoá). Đã tạo lại tài khoản #%s, vẫn dùng hộp thư CRM cũ.',
 				sanitize_text_field( (string) $row['rehomed_from'] ),
 				sanitize_text_field( $bridge_id )

@@ -28,6 +28,7 @@ final class BizCity_Twin_Web_Home {
 
 	const OWNER_OPTION   = 'bizcity_twin_web_owner_user_id';
 	const PUSHED_OPTION  = 'bizcity_twin_web_home_pushed';
+	const STATE_OPTION   = 'bizcity_twin_web_home_state'; // [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — {ok, code, at} of the last push: "Bước 1–2 xong" for the Kho
 	const CHECK_KEY      = 'bizcity_twin_web_home_checked';
 	const PEOPLE_KEY     = 'bizcity_twin_web_home_people';
 	const CHECK_TTL      = 60;
@@ -36,6 +37,9 @@ final class BizCity_Twin_Web_Home {
 	const TOKEN_OPTION   = 'bizcity_twin_web_bridge_token';
 	const FILTER         = 'bizcity_twin_web_home'; // false ⇒ the old behaviour (no number ⇒ PHP), the documented way back
 	const CANDIDATE_ROLES = array( 'administrator', 'editor', 'shop_manager', 'author', 'contributor' );
+	const KHO_STATE_OPTION = 'bizcity_twin_kho_nudge_state'; // [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — what the cell answered to the last "a file entered the Kho"
+	const KHO_LOCK         = 'bizcity_twin_kho_nudge_lock';
+	const KHO_LOCK_TTL     = 10; // several uploads in a row: one nudge (the cell sweeps the whole Kho, not one file)
 
 	/**
 	 * Test seams: option(name, default) · update_option(name, value) · people(): list<{user_id,user_hash,modes[]}> ·
@@ -242,6 +246,43 @@ final class BizCity_Twin_Web_Home {
 		return $ok;
 	}
 
+	/**
+	 * [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — push without waiting for a web turn (owner 07/12: "chỉ cần API key active"): the key was saved, a file entered the Kho, or the
+	 * five-minute tick. A site with no Zalo number gets its web home on the cell, so the cell reads its Kho. Cheap: one transient read within a minute.
+	 */
+	public static function kick(): void {
+		if ( ! self::enabled() || self::owner_user_id() <= 0 ) {
+			return;
+		}
+		self::ensure_pushed();
+	}
+
+	/** [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — the site key changed: the same block must go again, signed by the new key (the hash of the body did not change). */
+	public static function on_key_changed(): void {
+		self::invalidate();
+		self::update_option( self::PUSHED_OPTION, '' );
+		if ( function_exists( 'add_action' ) && function_exists( 'did_action' ) && ! did_action( 'shutdown' ) ) {
+			add_action( 'shutdown', array( __CLASS__, 'kick' ) );
+		}
+	}
+
+	/**
+	 * [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — did the cell take this site's web home? {ok, code, at}; code: '' | key_inactive (no key / the Hub refused it) | push_failed | never.
+	 * A site that pushed before this field existed (hash saved) counts as ok.
+	 */
+	public static function push_state(): array {
+		$s = self::option( self::STATE_OPTION, array() );
+		if ( is_array( $s ) && isset( $s['ok'] ) ) {
+			return array( 'ok' => (bool) $s['ok'], 'code' => (string) ( $s['code'] ?? '' ), 'at' => (int) ( $s['at'] ?? 0 ) );
+		}
+		return '' !== (string) self::option( self::PUSHED_OPTION, '' ) ? array( 'ok' => true, 'code' => '', 'at' => 0 ) : array( 'ok' => false, 'code' => 'never', 'at' => 0 );
+	}
+
+	private static function record( bool $ok, string $code ): bool {
+		self::update_option( self::STATE_OPTION, array( 'ok' => $ok, 'code' => $ok ? '' : $code, 'at' => time() ) );
+		return $ok;
+	}
+
 	/** Forget the caches (agent modes changed): the next turn rebuilds and re-pushes if the block differs. */
 	public static function invalidate(): void {
 		if ( function_exists( 'delete_transient' ) ) {
@@ -251,27 +292,134 @@ final class BizCity_Twin_Web_Home {
 	}
 
 	private static function push( array $body ): bool {
+		// [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — every attempt leaves its result (push_state) so the Kho can say "Bước 1–2 xong" or why not
 		if ( isset( self::$readers['push'] ) ) {
-			return (bool) call_user_func( self::$readers['push'], $body );
+			$ok = (bool) call_user_func( self::$readers['push'], $body );
+			return self::record( $ok, 'push_failed' );
+		}
+		$r = self::send( $body, 8 );
+		if ( 'no_client' === $r['code'] ) {
+			return false;
+		}
+		return self::record( '' === $r['code'], $r['code'] );
+	}
+
+	/**
+	 * [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — one PUT to the Hub's web-home door. {code: '' | key_inactive | push_failed | no_client, status, data}. Shared by push() and nudge_kho().
+	 *
+	 * @return array{code:string,status:int,data:array}
+	 */
+	private static function send( array $body, int $timeout ): array {
+		if ( isset( self::$readers['send'] ) ) {
+			return (array) call_user_func( self::$readers['send'], $body );
 		}
 		if ( ! class_exists( 'BizCity_Zalo_Personal_Hub_Client' ) || ! method_exists( 'BizCity_Zalo_Personal_Hub_Client', 'stream_target' ) || ! function_exists( 'wp_remote_request' ) ) {
-			return false;
+			return array( 'code' => 'no_client', 'status' => 0, 'data' => array() );
 		}
 		$t = BizCity_Zalo_Personal_Hub_Client::instance()->stream_target( self::PATH );
 		if ( ! is_array( $t ) || empty( $t['key'] ) ) {
-			return false;
+			return array( 'code' => 'key_inactive', 'status' => 0, 'data' => array() );
 		}
 		$headers = array( 'Authorization' => 'Bearer ' . (string) $t['key'], 'Content-Type' => 'application/json', 'X-Site-URL' => function_exists( 'home_url' ) ? home_url() : '' );
 		foreach ( (array) ( $t['headers'] ?? array() ) as $k => $v ) {
 			$headers[ $k ] = $v;
 		}
-		$r = wp_remote_request( (string) $t['url'], array( 'method' => 'PUT', 'timeout' => 8, 'redirection' => 0, 'headers' => $headers, 'body' => wp_json_encode( $body ) ) );
+		$r = wp_remote_request( (string) $t['url'], array( 'method' => 'PUT', 'timeout' => $timeout, 'redirection' => 0, 'headers' => $headers, 'body' => wp_json_encode( $body ) ) );
 		if ( is_wp_error( $r ) ) {
-			return false;
+			return array( 'code' => 'push_failed', 'status' => 0, 'data' => array() );
 		}
 		$code = (int) wp_remote_retrieve_response_code( $r );
 		$data = json_decode( (string) wp_remote_retrieve_body( $r ), true );
-		return $code >= 200 && $code < 300 && is_array( $data ) && ! empty( $data['ok'] );
+		$data = is_array( $data ) ? $data : array();
+		if ( in_array( $code, array( 401, 402, 403 ), true ) ) {
+			return array( 'code' => 'key_inactive', 'status' => $code, 'data' => $data );
+		}
+		return array( 'code' => ( $code >= 200 && $code < 300 && ! empty( $data['ok'] ) ) ? '' : 'push_failed', 'status' => $code, 'data' => $data );
+	}
+
+	/**
+	 * [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 (owner 07/12: "nếu đẩy được về zalo-hub thì phải hiện luôn, sao lại chờ 5 phút?" · "không có trạng thái nào để theo dõi việc đã đẩy thành công về zalo-hub để chạy ocr")
+	 * A file entered the Kho: tell the cell now (PUT web-home {channel_ref, kho_nudge} through the Hub, which also re-pins the web channel); the cell sweeps this tenant within
+	 * seconds instead of at its 5-minute beat, and answers what it will do. The answer is kept (kho_state) and turned into one sentence for the person who uploaded (kho_text).
+	 * At most one call per KHO_LOCK_TTL seconds (a batch of uploads shares it). Never throws.
+	 *
+	 * @return array{ok:bool,code:string,at:int,sweep:string,plan:string,owner:bool,via:string,owner_user_id:int,uploader:int,throttled?:bool}
+	 */
+	public static function nudge_kho( int $uploader = 0 ): array {
+		if ( ! self::enabled() ) {
+			return self::kho_record( false, 'off', array(), $uploader );
+		}
+		if ( function_exists( 'get_transient' ) && get_transient( self::KHO_LOCK ) ) {
+			return array_merge( self::kho_state(), array( 'throttled' => true, 'uploader' => $uploader ) );
+		}
+		if ( function_exists( 'set_transient' ) ) {
+			set_transient( self::KHO_LOCK, 1, self::KHO_LOCK_TTL );
+		}
+		$channel = self::channel_ref();
+		if ( '' === $channel ) {
+			return self::kho_record( false, 'no_channel', array(), $uploader );
+		}
+		$r = self::send( array( 'channel_ref' => $channel, 'kho_nudge' => true ), 5 );
+		if ( 'no_client' === $r['code'] ) {
+			return self::kho_record( false, 'push_failed', array(), $uploader );
+		}
+		$kho = is_array( $r['data']['kho'] ?? null ) ? $r['data']['kho'] : array();
+		return self::kho_record( '' === $r['code'], $r['code'], $kho, $uploader );
+	}
+
+	/** [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — the cell's last answer to a Kho nudge ({ok:false, code:'never'} before the first one). */
+	public static function kho_state(): array {
+		$s = self::option( self::KHO_STATE_OPTION, array() );
+		return is_array( $s ) && isset( $s['ok'] ) ? $s : array( 'ok' => false, 'code' => 'never', 'at' => 0, 'sweep' => '', 'plan' => '', 'owner' => false, 'via' => '', 'owner_user_id' => 0, 'uploader' => 0 );
+	}
+
+	private static function kho_record( bool $ok, string $code, array $kho, int $uploader ): array {
+		$last  = is_array( $kho['last_sweep'] ?? null ) ? $kho['last_sweep'] : array();
+		$state = array(
+			'ok'            => $ok,
+			'code'          => $ok ? '' : $code,
+			'at'            => time(),
+			'sweep'         => (string) ( $kho['sweep'] ?? '' ),
+			'plan'          => (string) ( $kho['plan'] ?? '' ),
+			'owner'         => ! empty( $kho['owner'] ),
+			'via'           => (string) ( $last['via'] ?? '' ),
+			'owner_user_id' => self::owner_user_id(),
+			'uploader'      => $uploader,
+		);
+		self::update_option( self::KHO_STATE_OPTION, $state );
+		return $state;
+	}
+
+	/**
+	 * [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — the cell's answer in one sentence for the person who uploaded ('' = all good: the file is being read now). Codes stay in brackets (R-ERR) so support can look them up.
+	 */
+	public static function kho_text( array $s ): string {
+		$code = (string) ( $s['code'] ?? '' );
+		if ( 'off' === $code ) {
+			return '';
+		}
+		if ( 'key_inactive' === $code ) {
+			return 'Máy đọc chưa nhận tệp: API key của site chưa có hoặc Hub không nhận (key_inactive). Vào Bước 1 kiểm tra key.';
+		}
+		if ( '' !== $code ) {
+			return 'Chưa báo được máy đọc (' . $code . '). Tệp vẫn được đọc ở lượt quét kế tiếp (≤ 5 phút).';
+		}
+		$plan = (string) ( $s['plan'] ?? '' );
+		if ( 'snapshot_missing' === $plan ) {
+			return 'Máy đọc đã nhận tin nhưng chưa có quyền gói của key này (Hub chưa gửi — snapshot_missing). Tệp sẽ được đọc ngay khi quyền gói tới.';
+		}
+		if ( '' !== $plan ) {
+			return 'Máy đọc đã nhận tin nhưng gói không cho đọc lúc này (' . $plan . ').';
+		}
+		if ( empty( $s['owner'] ) && 'number' !== (string) ( $s['via'] ?? '' ) ) {
+			return 'Máy đọc chưa có chủ Kho của site này (chưa ai được giao chế độ trợ lý — web_home_no_owner).';
+		}
+		$owner    = (int) ( $s['owner_user_id'] ?? 0 );
+		$uploader = (int) ( $s['uploader'] ?? 0 );
+		if ( 'web_home' === (string) ( $s['via'] ?? '' ) && $uploader > 0 && $owner > 0 && $uploader !== $owner ) {
+			return 'Site chưa có số Zalo nên máy đọc chỉ đọc Kho của chủ site (tài khoản #' . $owner . '); tệp trong Kho của bạn chưa được đọc (not_web_home_owner).';
+		}
+		return '';
 	}
 
 	private static function option( string $name, $default ) {
@@ -294,4 +442,7 @@ final class BizCity_Twin_Web_Home {
 
 if ( function_exists( 'add_action' ) ) {
 	add_action( 'bizcity_agent_modes_changed', array( 'BizCity_Twin_Web_Home', 'invalidate' ) );
+	// [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — Bước 1 (key saved) is enough for the cell to read the Kho: push the web home right after, never wait for a web turn
+	add_action( 'add_option_bizcity_llm_api_key', array( 'BizCity_Twin_Web_Home', 'on_key_changed' ) );
+	add_action( 'update_option_bizcity_llm_api_key', array( 'BizCity_Twin_Web_Home', 'on_key_changed' ) );
 }

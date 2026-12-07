@@ -160,6 +160,8 @@ final class BizCity_Zalo_Hub_Config_Sync {
 
 	/** Five-minute safety net: cheap when the site has no zalo-hub number, a hash compare when nothing changed. */
 	public static function tick(): void {
+		// [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — a site without a Zalo number still needs its web home on the cell (the cell reads its Kho through it)
+		if ( class_exists( 'BizCity_Twin_Web_Home' ) && method_exists( 'BizCity_Twin_Web_Home', 'kick' ) ) { BizCity_Twin_Web_Home::kick(); }
 		if ( ! self::has_accounts() ) { return; }
 		self::run( false );
 	}
@@ -193,13 +195,20 @@ final class BizCity_Zalo_Hub_Config_Sync {
 	/**
 	 * Can the cell work for this WordPress user? The cell scans only the Kho of a person who owns a zalo-hub number whose bundle row carries an
 	 * owner-agent principal: the number is bound to an Agent Guru, has a "UID chủ tài khoản", and the owner agent is not switched off (same gates as build()).
-	 * @return array{ready:bool,code:string,label:string,numbers:int} code: '' | assistant_no_number | assistant_no_guru | assistant_no_owner_uid | assistant_off
+	 * @return array{ready:bool,code:string,label:string,numbers:int,via:string} code: '' | assistant_no_number | assistant_no_guru | assistant_no_owner_uid | assistant_off | key_inactive | web_home_not_pushed
+	 *
+	 * [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — owner 07/12: "xong bước 1, bước 2 báo status ok là ok rồi. Rule là xong bước nào, dùng được bước đó." The SITE OWNER with no ready number is
+	 * ready once the key works and the cell took the web home (via = web_home); the QR scan is no longer a condition for reading the Kho.
 	 */
 	public static function owner_ready( int $user_id ): array {
 		// [2026-11-23 11:29 AM Johnny Chu - Chu Hoàng Anh] HOTFIX-SITE-CRAWL-RUNNER (PHASE-0.153 S153-C8, chủ 23/11: "cần thông báo cụ thể cho client") — the Kho tells the person WHY a website / link job waits
 		$mine = array_values( array_filter( self::accounts(), static function ( $a ) use ( $user_id ) { return $user_id > 0 && (int) ( $a['owner_user_id'] ?? 0 ) === $user_id; } ) );
 		if ( ! $mine ) {
-			return array( 'ready' => false, 'code' => 'assistant_no_number', 'label' => '', 'numbers' => 0 );
+			$web = self::web_home_ready( $user_id );
+			if ( null !== $web ) {
+				return array( 'ready' => $web['ready'], 'code' => $web['code'], 'label' => '', 'numbers' => 0, 'via' => $web['ready'] ? 'web_home' : '' );
+			}
+			return array( 'ready' => false, 'code' => 'assistant_no_number', 'label' => '', 'numbers' => 0, 'via' => '' );
 		}
 		$rank = array( 'assistant_no_guru' => 1, 'assistant_off' => 2, 'assistant_no_owner_uid' => 3 ); // the number closest to ready gives the reason shown
 		$best = array( 'code' => '', 'label' => '' );
@@ -220,13 +229,39 @@ final class BizCity_Zalo_Hub_Config_Sync {
 			} elseif ( '' === trim( (string) ( $policy['owner_uid'] ?? '' ) ) ) {
 				$code = 'assistant_no_owner_uid';
 			} else {
-				return array( 'ready' => true, 'code' => '', 'label' => $label, 'numbers' => count( $mine ) );
+				return array( 'ready' => true, 'code' => '', 'label' => $label, 'numbers' => count( $mine ), 'via' => 'number' );
 			}
 			if ( '' === $best['code'] || $rank[ $code ] > $rank[ $best['code'] ] ) {
 				$best = array( 'code' => $code, 'label' => $label );
 			}
 		}
-		return array( 'ready' => false, 'code' => $best['code'], 'label' => $best['label'], 'numbers' => count( $mine ) );
+		$web = self::web_home_ready( $user_id ); // [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — a number still being set up never blocks what Bước 1–2 already opened
+		if ( null !== $web && $web['ready'] ) {
+			return array( 'ready' => true, 'code' => '', 'label' => '', 'numbers' => count( $mine ), 'via' => 'web_home' );
+		}
+		return array( 'ready' => false, 'code' => $best['code'], 'label' => $best['label'], 'numbers' => count( $mine ), 'via' => '' );
+	}
+
+	/**
+	 * [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — the web home path for the SITE OWNER (owner 07/12: only the site owner's Kho). null = not applicable (another user, web home off, Twin core absent).
+	 * @return array{ready:bool,code:string}|null code: '' | key_inactive | web_home_not_pushed
+	 */
+	public static function web_home_ready( int $user_id ): ?array {
+		if ( isset( self::$readers['web_home'] ) ) {
+			$r = call_user_func( self::$readers['web_home'], $user_id );
+			return is_array( $r ) ? array( 'ready' => (bool) $r['ready'], 'code' => (string) $r['code'] ) : null;
+		}
+		if ( $user_id <= 0 || ! class_exists( 'BizCity_Twin_Web_Home' ) || ! method_exists( 'BizCity_Twin_Web_Home', 'push_state' ) || ! BizCity_Twin_Web_Home::enabled() ) {
+			return null;
+		}
+		if ( BizCity_Twin_Web_Home::owner_user_id() !== $user_id ) {
+			return null;
+		}
+		$s = BizCity_Twin_Web_Home::push_state();
+		if ( ! empty( $s['ok'] ) ) {
+			return array( 'ready' => true, 'code' => '' );
+		}
+		return array( 'ready' => false, 'code' => 'key_inactive' === $s['code'] ? 'key_inactive' : 'web_home_not_pushed' );
 	}
 
 	/**

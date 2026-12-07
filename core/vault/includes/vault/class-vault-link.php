@@ -309,14 +309,18 @@ final class BizCity_Vault_Link {
 			'assistant_no_guru'      => array( $num . ' chưa gắn Agent Guru nên trợ lý chưa nhận việc này.', 'Mở Channel Gateway › Bot Studio, chọn Agent Guru cho số này; trợ lý tự nhận việc trong khoảng 5 phút.' ),
 			'assistant_no_owner_uid' => array( $num . ' chưa khai "UID chủ tài khoản" nên trợ lý chưa nhận việc này.', 'Mở Channel Gateway › Bot Studio, điền UID chủ tài khoản cho số này; trợ lý tự nhận việc trong khoảng 5 phút.' ),
 			'assistant_off'          => array( 'Trợ lý chủ của số ' . ( '' !== $r['label'] ? $r['label'] : 'Zalo của bạn' ) . ' đang tắt nên chưa nhận việc này.', 'Bật lại trợ lý chủ của số này ở Channel Gateway › Bot Studio.' ),
+			// [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — the site owner reads the Kho once Bước 1–2 are done (no QR needed): what is missing when they are not
+			'key_inactive'           => array( 'Website chưa có API key BizCity còn hiệu lực nên trợ lý chưa nhận việc này.', 'Mở Quicksetup › Bước 1, dán API key còn hạn; trợ lý tự nhận việc trong khoảng 5 phút.' ),
+			'web_home_not_pushed'    => array( 'Website chưa đăng ký được với máy chủ trợ lý nên chưa nhận việc này.', 'Thường tự xong trong 5 phút. Vẫn vậy thì mở Quicksetup và xem Bước 1–2 đã xanh chưa.' ),
 		);
+		$code = isset( $text[ (string) $r['code'] ] ) ? (string) $r['code'] : 'assistant_no_number';
 		$out = $r['ready']
-			? array( 'ready' => true, 'label' => (string) $r['label'] )
+			? array( 'ready' => true, 'label' => (string) $r['label'], 'via' => (string) ( $r['via'] ?? '' ) )
 			: array(
 				'ready'     => false,
-				'code'      => (string) $r['code'],
-				'message'   => $text[ $r['code'] ][0],
-				'hint'      => $text[ $r['code'] ][1],
+				'code'      => $code,
+				'message'   => $text[ $code ][0],
+				'hint'      => $text[ $code ][1],
 				'help_code' => 'vault_site_crawl',
 				'url'       => function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=bizcity-my-assistant' . ( (int) get_current_user_id() !== $owner ? '&as_user=' . $owner : '' ) ) : '',
 			);

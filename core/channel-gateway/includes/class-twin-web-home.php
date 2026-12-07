@@ -28,6 +28,7 @@ final class BizCity_Twin_Web_Home {
 
 	const OWNER_OPTION   = 'bizcity_twin_web_owner_user_id';
 	const PUSHED_OPTION  = 'bizcity_twin_web_home_pushed';
+	const STATE_OPTION   = 'bizcity_twin_web_home_state'; // [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — {ok, code, at} of the last push: "Bước 1–2 xong" for the Kho
 	const CHECK_KEY      = 'bizcity_twin_web_home_checked';
 	const PEOPLE_KEY     = 'bizcity_twin_web_home_people';
 	const CHECK_TTL      = 60;
@@ -242,6 +243,43 @@ final class BizCity_Twin_Web_Home {
 		return $ok;
 	}
 
+	/**
+	 * [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — push without waiting for a web turn (owner 07/12: "chỉ cần API key active"): the key was saved, a file entered the Kho, or the
+	 * five-minute tick. A site with no Zalo number gets its web home on the cell, so the cell reads its Kho. Cheap: one transient read within a minute.
+	 */
+	public static function kick(): void {
+		if ( ! self::enabled() || self::owner_user_id() <= 0 ) {
+			return;
+		}
+		self::ensure_pushed();
+	}
+
+	/** [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — the site key changed: the same block must go again, signed by the new key (the hash of the body did not change). */
+	public static function on_key_changed(): void {
+		self::invalidate();
+		self::update_option( self::PUSHED_OPTION, '' );
+		if ( function_exists( 'add_action' ) && function_exists( 'did_action' ) && ! did_action( 'shutdown' ) ) {
+			add_action( 'shutdown', array( __CLASS__, 'kick' ) );
+		}
+	}
+
+	/**
+	 * [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — did the cell take this site's web home? {ok, code, at}; code: '' | key_inactive (no key / the Hub refused it) | push_failed | never.
+	 * A site that pushed before this field existed (hash saved) counts as ok.
+	 */
+	public static function push_state(): array {
+		$s = self::option( self::STATE_OPTION, array() );
+		if ( is_array( $s ) && isset( $s['ok'] ) ) {
+			return array( 'ok' => (bool) $s['ok'], 'code' => (string) ( $s['code'] ?? '' ), 'at' => (int) ( $s['at'] ?? 0 ) );
+		}
+		return '' !== (string) self::option( self::PUSHED_OPTION, '' ) ? array( 'ok' => true, 'code' => '', 'at' => 0 ) : array( 'ok' => false, 'code' => 'never', 'at' => 0 );
+	}
+
+	private static function record( bool $ok, string $code ): bool {
+		self::update_option( self::STATE_OPTION, array( 'ok' => $ok, 'code' => $ok ? '' : $code, 'at' => time() ) );
+		return $ok;
+	}
+
 	/** Forget the caches (agent modes changed): the next turn rebuilds and re-pushes if the block differs. */
 	public static function invalidate(): void {
 		if ( function_exists( 'delete_transient' ) ) {
@@ -251,15 +289,17 @@ final class BizCity_Twin_Web_Home {
 	}
 
 	private static function push( array $body ): bool {
+		// [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q5 — every attempt leaves its result (push_state) so the Kho can say "Bước 1–2 xong" or why not
 		if ( isset( self::$readers['push'] ) ) {
-			return (bool) call_user_func( self::$readers['push'], $body );
+			$ok = (bool) call_user_func( self::$readers['push'], $body );
+			return self::record( $ok, 'push_failed' );
 		}
 		if ( ! class_exists( 'BizCity_Zalo_Personal_Hub_Client' ) || ! method_exists( 'BizCity_Zalo_Personal_Hub_Client', 'stream_target' ) || ! function_exists( 'wp_remote_request' ) ) {
 			return false;
 		}
 		$t = BizCity_Zalo_Personal_Hub_Client::instance()->stream_target( self::PATH );
 		if ( ! is_array( $t ) || empty( $t['key'] ) ) {
-			return false;
+			return self::record( false, 'key_inactive' );
 		}
 		$headers = array( 'Authorization' => 'Bearer ' . (string) $t['key'], 'Content-Type' => 'application/json', 'X-Site-URL' => function_exists( 'home_url' ) ? home_url() : '' );
 		foreach ( (array) ( $t['headers'] ?? array() ) as $k => $v ) {
@@ -267,11 +307,14 @@ final class BizCity_Twin_Web_Home {
 		}
 		$r = wp_remote_request( (string) $t['url'], array( 'method' => 'PUT', 'timeout' => 8, 'redirection' => 0, 'headers' => $headers, 'body' => wp_json_encode( $body ) ) );
 		if ( is_wp_error( $r ) ) {
-			return false;
+			return self::record( false, 'push_failed' );
 		}
 		$code = (int) wp_remote_retrieve_response_code( $r );
 		$data = json_decode( (string) wp_remote_retrieve_body( $r ), true );
-		return $code >= 200 && $code < 300 && is_array( $data ) && ! empty( $data['ok'] );
+		if ( in_array( $code, array( 401, 402, 403 ), true ) ) {
+			return self::record( false, 'key_inactive' );
+		}
+		return self::record( $code >= 200 && $code < 300 && is_array( $data ) && ! empty( $data['ok'] ), 'push_failed' );
 	}
 
 	private static function option( string $name, $default ) {
@@ -294,4 +337,7 @@ final class BizCity_Twin_Web_Home {
 
 if ( function_exists( 'add_action' ) ) {
 	add_action( 'bizcity_agent_modes_changed', array( 'BizCity_Twin_Web_Home', 'invalidate' ) );
+	// [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — Bước 1 (key saved) is enough for the cell to read the Kho: push the web home right after, never wait for a web turn
+	add_action( 'add_option_bizcity_llm_api_key', array( 'BizCity_Twin_Web_Home', 'on_key_changed' ) );
+	add_action( 'update_option_bizcity_llm_api_key', array( 'BizCity_Twin_Web_Home', 'on_key_changed' ) );
 }

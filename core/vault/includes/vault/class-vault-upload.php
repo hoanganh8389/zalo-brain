@@ -117,6 +117,10 @@ final class BizCity_Vault_Upload {
 				}
 			}
 		}
+		// [2026-12-07 11:55 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q1 — a file in the Kho of a site without a Zalo number: make sure the cell knows this site's web home, so it reads the file
+		if ( class_exists( 'BizCity_Twin_Web_Home' ) && method_exists( 'BizCity_Twin_Web_Home', 'kick' ) ) {
+			BizCity_Twin_Web_Home::kick();
+		}
 		return new WP_REST_Response( array(
 			'ref'           => $ref,
 			'entry_id'      => (int) ( $row['entry_id'] ?? $row['id'] ?? 0 ),

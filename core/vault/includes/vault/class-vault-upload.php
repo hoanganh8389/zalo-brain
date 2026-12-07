@@ -121,6 +121,14 @@ final class BizCity_Vault_Upload {
 		if ( class_exists( 'BizCity_Twin_Web_Home' ) && method_exists( 'BizCity_Twin_Web_Home', 'kick' ) ) {
 			BizCity_Twin_Web_Home::kick();
 		}
+		// [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — and tell the cell a file came in: it reads now, not at its 5-minute beat; what it answered is shown on the uploaded file when reading is blocked
+		if ( class_exists( 'BizCity_Twin_Web_Home' ) && method_exists( 'BizCity_Twin_Web_Home', 'nudge_kho' ) ) {
+			$reader = BizCity_Twin_Web_Home::nudge_kho( $user_id );
+			$rtext  = BizCity_Twin_Web_Home::kho_text( $reader );
+			if ( '' !== $rtext ) {
+				$ferr = '' !== $ferr ? $ferr . ' · ' . $rtext : $rtext;
+			}
+		}
 		return new WP_REST_Response( array(
 			'ref'           => $ref,
 			'entry_id'      => (int) ( $row['entry_id'] ?? $row['id'] ?? 0 ),
@@ -129,6 +137,7 @@ final class BizCity_Vault_Upload {
 			'folder'        => $moved,
 			'folder_error'  => $ferr,
 			'status'        => 'pending', // the cell reads it on its next sweep (≤ 5 min)
+			'reader'        => isset( $reader ) ? array( 'code' => (string) ( $reader['code'] ?? '' ), 'plan' => (string) ( $reader['plan'] ?? '' ), 'sweep' => (string) ( $reader['sweep'] ?? '' ), 'text' => $rtext ?? '' ) : null, // [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7
 		), 200 );
 	}
 

@@ -37,6 +37,9 @@ final class BizCity_Twin_Web_Home {
 	const TOKEN_OPTION   = 'bizcity_twin_web_bridge_token';
 	const FILTER         = 'bizcity_twin_web_home'; // false ⇒ the old behaviour (no number ⇒ PHP), the documented way back
 	const CANDIDATE_ROLES = array( 'administrator', 'editor', 'shop_manager', 'author', 'contributor' );
+	const KHO_STATE_OPTION = 'bizcity_twin_kho_nudge_state'; // [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — what the cell answered to the last "a file entered the Kho"
+	const KHO_LOCK         = 'bizcity_twin_kho_nudge_lock';
+	const KHO_LOCK_TTL     = 10; // several uploads in a row: one nudge (the cell sweeps the whole Kho, not one file)
 
 	/**
 	 * Test seams: option(name, default) · update_option(name, value) · people(): list<{user_id,user_hash,modes[]}> ·
@@ -294,27 +297,129 @@ final class BizCity_Twin_Web_Home {
 			$ok = (bool) call_user_func( self::$readers['push'], $body );
 			return self::record( $ok, 'push_failed' );
 		}
-		if ( ! class_exists( 'BizCity_Zalo_Personal_Hub_Client' ) || ! method_exists( 'BizCity_Zalo_Personal_Hub_Client', 'stream_target' ) || ! function_exists( 'wp_remote_request' ) ) {
+		$r = self::send( $body, 8 );
+		if ( 'no_client' === $r['code'] ) {
 			return false;
+		}
+		return self::record( '' === $r['code'], $r['code'] );
+	}
+
+	/**
+	 * [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — one PUT to the Hub's web-home door. {code: '' | key_inactive | push_failed | no_client, status, data}. Shared by push() and nudge_kho().
+	 *
+	 * @return array{code:string,status:int,data:array}
+	 */
+	private static function send( array $body, int $timeout ): array {
+		if ( isset( self::$readers['send'] ) ) {
+			return (array) call_user_func( self::$readers['send'], $body );
+		}
+		if ( ! class_exists( 'BizCity_Zalo_Personal_Hub_Client' ) || ! method_exists( 'BizCity_Zalo_Personal_Hub_Client', 'stream_target' ) || ! function_exists( 'wp_remote_request' ) ) {
+			return array( 'code' => 'no_client', 'status' => 0, 'data' => array() );
 		}
 		$t = BizCity_Zalo_Personal_Hub_Client::instance()->stream_target( self::PATH );
 		if ( ! is_array( $t ) || empty( $t['key'] ) ) {
-			return self::record( false, 'key_inactive' );
+			return array( 'code' => 'key_inactive', 'status' => 0, 'data' => array() );
 		}
 		$headers = array( 'Authorization' => 'Bearer ' . (string) $t['key'], 'Content-Type' => 'application/json', 'X-Site-URL' => function_exists( 'home_url' ) ? home_url() : '' );
 		foreach ( (array) ( $t['headers'] ?? array() ) as $k => $v ) {
 			$headers[ $k ] = $v;
 		}
-		$r = wp_remote_request( (string) $t['url'], array( 'method' => 'PUT', 'timeout' => 8, 'redirection' => 0, 'headers' => $headers, 'body' => wp_json_encode( $body ) ) );
+		$r = wp_remote_request( (string) $t['url'], array( 'method' => 'PUT', 'timeout' => $timeout, 'redirection' => 0, 'headers' => $headers, 'body' => wp_json_encode( $body ) ) );
 		if ( is_wp_error( $r ) ) {
-			return self::record( false, 'push_failed' );
+			return array( 'code' => 'push_failed', 'status' => 0, 'data' => array() );
 		}
 		$code = (int) wp_remote_retrieve_response_code( $r );
 		$data = json_decode( (string) wp_remote_retrieve_body( $r ), true );
+		$data = is_array( $data ) ? $data : array();
 		if ( in_array( $code, array( 401, 402, 403 ), true ) ) {
-			return self::record( false, 'key_inactive' );
+			return array( 'code' => 'key_inactive', 'status' => $code, 'data' => $data );
 		}
-		return self::record( $code >= 200 && $code < 300 && is_array( $data ) && ! empty( $data['ok'] ), 'push_failed' );
+		return array( 'code' => ( $code >= 200 && $code < 300 && ! empty( $data['ok'] ) ) ? '' : 'push_failed', 'status' => $code, 'data' => $data );
+	}
+
+	/**
+	 * [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 (owner 07/12: "nếu đẩy được về zalo-hub thì phải hiện luôn, sao lại chờ 5 phút?" · "không có trạng thái nào để theo dõi việc đã đẩy thành công về zalo-hub để chạy ocr")
+	 * A file entered the Kho: tell the cell now (PUT web-home {channel_ref, kho_nudge} through the Hub, which also re-pins the web channel); the cell sweeps this tenant within
+	 * seconds instead of at its 5-minute beat, and answers what it will do. The answer is kept (kho_state) and turned into one sentence for the person who uploaded (kho_text).
+	 * At most one call per KHO_LOCK_TTL seconds (a batch of uploads shares it). Never throws.
+	 *
+	 * @return array{ok:bool,code:string,at:int,sweep:string,plan:string,owner:bool,via:string,owner_user_id:int,uploader:int,throttled?:bool}
+	 */
+	public static function nudge_kho( int $uploader = 0 ): array {
+		if ( ! self::enabled() ) {
+			return self::kho_record( false, 'off', array(), $uploader );
+		}
+		if ( function_exists( 'get_transient' ) && get_transient( self::KHO_LOCK ) ) {
+			return array_merge( self::kho_state(), array( 'throttled' => true, 'uploader' => $uploader ) );
+		}
+		if ( function_exists( 'set_transient' ) ) {
+			set_transient( self::KHO_LOCK, 1, self::KHO_LOCK_TTL );
+		}
+		$channel = self::channel_ref();
+		if ( '' === $channel ) {
+			return self::kho_record( false, 'no_channel', array(), $uploader );
+		}
+		$r = self::send( array( 'channel_ref' => $channel, 'kho_nudge' => true ), 5 );
+		if ( 'no_client' === $r['code'] ) {
+			return self::kho_record( false, 'push_failed', array(), $uploader );
+		}
+		$kho = is_array( $r['data']['kho'] ?? null ) ? $r['data']['kho'] : array();
+		return self::kho_record( '' === $r['code'], $r['code'], $kho, $uploader );
+	}
+
+	/** [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — the cell's last answer to a Kho nudge ({ok:false, code:'never'} before the first one). */
+	public static function kho_state(): array {
+		$s = self::option( self::KHO_STATE_OPTION, array() );
+		return is_array( $s ) && isset( $s['ok'] ) ? $s : array( 'ok' => false, 'code' => 'never', 'at' => 0, 'sweep' => '', 'plan' => '', 'owner' => false, 'via' => '', 'owner_user_id' => 0, 'uploader' => 0 );
+	}
+
+	private static function kho_record( bool $ok, string $code, array $kho, int $uploader ): array {
+		$last  = is_array( $kho['last_sweep'] ?? null ) ? $kho['last_sweep'] : array();
+		$state = array(
+			'ok'            => $ok,
+			'code'          => $ok ? '' : $code,
+			'at'            => time(),
+			'sweep'         => (string) ( $kho['sweep'] ?? '' ),
+			'plan'          => (string) ( $kho['plan'] ?? '' ),
+			'owner'         => ! empty( $kho['owner'] ),
+			'via'           => (string) ( $last['via'] ?? '' ),
+			'owner_user_id' => self::owner_user_id(),
+			'uploader'      => $uploader,
+		);
+		self::update_option( self::KHO_STATE_OPTION, $state );
+		return $state;
+	}
+
+	/**
+	 * [2026-12-07 11:10 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.153 S153-Q7 — the cell's answer in one sentence for the person who uploaded ('' = all good: the file is being read now). Codes stay in brackets (R-ERR) so support can look them up.
+	 */
+	public static function kho_text( array $s ): string {
+		$code = (string) ( $s['code'] ?? '' );
+		if ( 'off' === $code ) {
+			return '';
+		}
+		if ( 'key_inactive' === $code ) {
+			return 'Máy đọc chưa nhận tệp: API key của site chưa có hoặc Hub không nhận (key_inactive). Vào Bước 1 kiểm tra key.';
+		}
+		if ( '' !== $code ) {
+			return 'Chưa báo được máy đọc (' . $code . '). Tệp vẫn được đọc ở lượt quét kế tiếp (≤ 5 phút).';
+		}
+		$plan = (string) ( $s['plan'] ?? '' );
+		if ( 'snapshot_missing' === $plan ) {
+			return 'Máy đọc đã nhận tin nhưng chưa có quyền gói của key này (Hub chưa gửi — snapshot_missing). Tệp sẽ được đọc ngay khi quyền gói tới.';
+		}
+		if ( '' !== $plan ) {
+			return 'Máy đọc đã nhận tin nhưng gói không cho đọc lúc này (' . $plan . ').';
+		}
+		if ( empty( $s['owner'] ) && 'number' !== (string) ( $s['via'] ?? '' ) ) {
+			return 'Máy đọc chưa có chủ Kho của site này (chưa ai được giao chế độ trợ lý — web_home_no_owner).';
+		}
+		$owner    = (int) ( $s['owner_user_id'] ?? 0 );
+		$uploader = (int) ( $s['uploader'] ?? 0 );
+		if ( 'web_home' === (string) ( $s['via'] ?? '' ) && $uploader > 0 && $owner > 0 && $uploader !== $owner ) {
+			return 'Site chưa có số Zalo nên máy đọc chỉ đọc Kho của chủ site (tài khoản #' . $owner . '); tệp trong Kho của bạn chưa được đọc (not_web_home_owner).';
+		}
+		return '';
 	}
 
 	private static function option( string $name, $default ) {

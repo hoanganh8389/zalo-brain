@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- `core/sheet` (Twin Sheet) is no longer loaded: the REST routes `bizcity-knowledge/v2/twinsheets*`, the MCP tools `twinsheet.*`, the `twin_sheet` post type and its journal filters are not registered. The files stay (core/journal reads the contracts). <!-- [2026-12-12 10:15 PM Johnny Chu - Chu Hoàng Anh] CORE-REDUCTION -->
+
 <!-- [2026-10-12 Johnny Chu - Chu Hoàng Anh] PHASE-0.102 -->
 
 ### Added

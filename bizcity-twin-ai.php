@@ -440,12 +440,13 @@ if ( $_bizcity_admin_ctx && ! $_bizcity_twinchat_admin_shell_request ) {
     // this is the same gate, so it is a no-op while kg-hub is there and keeps Vault + Journal alive without the notebook (W3).
     // [2026-11-13 07:32 PM Johnny Chu - Chu Hoàng Anh] PHASE-0.148 W3 S148-N1 — core/guru/profile loads them itself now (before the notebook add-on's KG);
     // this stays for the one path where that bootstrap returns early (legacy mu-plugin already loaded the knowledge DB class).
-    foreach ( array( 'core/journal/bootstrap.php' => 'BIZCITY_JOURNAL_LOADED', 'core/sheet/bootstrap.php' => 'BIZCITY_SHEET_LOADED', 'core/vault/includes/vault/bootstrap.php' => 'BIZCITY_VAULT_SERVER_LOADED' ) as $_bizcity_core_rel => $_bizcity_core_flag ) {
+    foreach ( array( 'core/journal/bootstrap.php' => 'BIZCITY_JOURNAL_LOADED', 'core/vault/includes/vault/bootstrap.php' => 'BIZCITY_VAULT_SERVER_LOADED' ) as $_bizcity_core_rel => $_bizcity_core_flag ) {
         if ( ! defined( $_bizcity_core_flag ) && is_file( __DIR__ . '/' . $_bizcity_core_rel ) ) {
             require_once __DIR__ . '/' . $_bizcity_core_rel;
         }
     }
     unset( $_bizcity_core_rel, $_bizcity_core_flag );
+    // [2026-12-12 10:15 PM Johnny Chu - Chu Hoàng Anh] CORE-REDUCTION — core/sheet removed from the list above: not loaded any more.
 }
 
 // [2026-08-13 Johnny Chu] PHASE-1.26-MENU — load only the Knowledge admin-menu renderer on the TwinChat shell so the Characters link remains visible without preloading the full Knowledge runtime.

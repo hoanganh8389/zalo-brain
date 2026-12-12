@@ -168,7 +168,7 @@ require_once BIZCITY_KNOWLEDGE_LIB . 'class-knowledge-fabric.php'; // Knowledge 
 // declared; without the add-on Vault + Journal stand alone. No core/kg-hub fallback: a stale copy next to the add-on = redeclared classes.
 foreach ( array(
     'journal/bootstrap.php'              => array( 'BIZCITY_JOURNAL_LOADED', 'core.journal.bootstrap' ),
-    'sheet/bootstrap.php'                => array( 'BIZCITY_SHEET_LOADED', 'core.sheet.bootstrap' ),
+    // [2026-12-12 10:15 PM Johnny Chu - Chu Hoàng Anh] CORE-REDUCTION — core/sheet (Twin Sheet) is no longer loaded (owner: not needed, extra load). Files stay: core/journal reads its contracts.
     'vault/includes/vault/bootstrap.php' => array( 'BIZCITY_VAULT_SERVER_LOADED', 'core.vault.server_bootstrap' ),
 ) as $_bizcity_core_rel => $_bizcity_core_meta ) {
     $_bizcity_core_path = dirname( BIZCITY_KNOWLEDGE_DIR, 2 ) . '/' . $_bizcity_core_rel;
